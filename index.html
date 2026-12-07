@@ -16,9 +16,7 @@
 *{box-sizing:border-box}
 html,body{margin:0}
 body{
-  background:
-    radial-gradient(1100px 520px at 10% -14%, rgba(225,6,0,.18), transparent 62%),
-    var(--carbon);
+  background:radial-gradient(1100px 520px at 10% -14%, rgba(225,6,0,.18), transparent 62%), var(--carbon);
   color:var(--white);
   font-family:"Titillium Web",system-ui,-apple-system,sans-serif;
   font-variant-numeric:tabular-nums;
@@ -105,7 +103,7 @@ main{max-width:1180px;margin:0 auto;padding:12px 12px 20px}
   .row .int,.row .best,.pips,.row .laps{display:none}
 }
 @media(max-width:520px){
-  .thead,.row{grid-template-columns:28px minmax(0,1fr) 64px 30px}
+  .thead,.row{grid-template-columns:28px minmax(0,1fr) 64px 34px}
   .row .last{display:none}
   .row .drv i{display:none}
 }
@@ -184,18 +182,19 @@ const fmtLap = s => {
   return m + ":" + (s - m * 60).toFixed(3).padStart(6, "0");
 };
 const fmtGap = v => {
-  if (v == null) return "—";
+  if (v == null || v === "") return "—";
   if (typeof v === "string") return v;
+  if (!isFinite(v)) return "—";
   if (v <= 0.0005) return "LEADER";
   return "+" + v.toFixed(3);
 };
 const letter = c => (c ? c[0] : "?");
 
 const S = {
-  sessionKey: null, meta: null, sessions: [],
+  sessionKey: null, meta: null,
   drivers: [], laps: [], stints: [], pits: [], positions: [], intervals: [],
   maxLap: 0, bestLap: Infinity, bestSector: [Infinity, Infinity, Infinity],
-  newest: 0, timer: null, busy: false, loadedOnce: false
+  newest: 0, busy: false, loadedOnce: false
 };
 
 function token() {
@@ -207,6 +206,11 @@ async function get(path) {
   const r = await fetch(BASE + path, t ? { headers: { Authorization: "Bearer " + t } } : undefined);
   if (!r.ok) throw new Error(path + " → HTTP " + r.status);
   return r.json();
+}
+
+async function safe(path) {
+  try { return await get(path); }
+  catch (e) { console.warn("optional endpoint failed:", e.message); return []; }
 }
 
 function phaseOf(meta) {
@@ -232,24 +236,28 @@ async function loadSessions() {
   if (!latest) throw new Error("no sessions returned");
   S.meta = latest;
   S.sessionKey = latest.session_key;
-  const sel = $("#session");
-  sel.innerHTML = `<option value="${latest.session_key}">${esc(latest.location || latest.circuit_short_name || "")} · ${esc(latest.session_name)}</option>`;
+  $("#session").innerHTML = `<option value="${latest.session_key}">${esc(latest.location || latest.circuit_short_name || "")} · ${esc(latest.session_name)}</option>`;
   setPhase(latest);
   $("#meta").innerHTML = `<b>${esc(latest.location || latest.circuit_short_name || "")}</b> · ${esc(latest.session_name)} · ${esc((latest.date_start || "").slice(0, 16).replace("T", " "))} UTC`;
+  $("#meta").style.color = "";
   $("#tag").textContent = (latest.year || "") + " · key " + latest.session_key;
 }
 
 async function loadAll() {
   const k = S.sessionKey;
-  const [drivers, laps, stints, pits, positions, intervals] = [
-    await get(`/drivers?session_key=${k}`), await sleep(110),
-    await get(`/laps?session_key=${k}`), await sleep(110),
-    await get(`/stints?session_key=${k}`), await sleep(110),
-    await get(`/pit?session_key=${k}`), await sleep(110),
-    await get(`/position?session_key=${k}`), await sleep(110),
-    await get(`/intervals?session_key=${k}`)
-  ];
-  S.drivers = drivers;
+  const drivers = await safe(`/drivers?session_key=${k}`);
+  await sleep(110);
+  const laps = await safe(`/laps?session_key=${k}`);
+  await sleep(110);
+  const stints = await safe(`/stints?session_key=${k}`);
+  await sleep(110);
+  const pits = await safe(`/pit?session_key=${k}`);
+  await sleep(110);
+  const positions = await safe(`/position?session_key=${k}`);
+  await sleep(110);
+  const intervals = await safe(`/intervals?session_key=${k}`);
+
+  S.drivers = drivers || [];
   S.laps = laps || [];
   S.stints = stints || [];
   S.pits = pits || [];
@@ -261,22 +269,24 @@ async function loadAll() {
 async function pollSmall() {
   const k = S.sessionKey;
   const since = Math.max(1, S.maxLap - 1);
-  const [laps, stints, positions, intervals] = [
-    await get(`/laps?session_key=${k}&lap_number=${encodeURIComponent(">=")}${since}`), await sleep(150),
-    await get(`/stints?session_key=${k}`), await sleep(150),
-    await get(`/position?session_key=${k}`), await sleep(150),
-    await get(`/intervals?session_key=${k}`)
-  ];
-  if (laps && laps.length) {
+  const newLaps = await safe(`/laps?session_key=${k}&lap_number=%3E%3D${since}`);
+  await sleep(150);
+  const stints = await safe(`/stints?session_key=${k}`);
+  await sleep(150);
+  const positions = await safe(`/position?session_key=${k}`);
+  await sleep(150);
+  const intervals = await safe(`/intervals?session_key=${k}`);
+
+  if (newLaps && newLaps.length) {
     const seen = new Set(S.laps.map(l => l.driver_number + ":" + l.lap_number));
-    for (const l of laps) {
+    for (const l of newLaps) {
       const key = l.driver_number + ":" + l.lap_number;
       if (!seen.has(key)) { S.laps.push(l); seen.add(key); }
     }
   }
   if (stints && stints.length) S.stints = stints;
-  if (positions) S.positions = positions;
-  if (intervals) S.intervals = intervals;
+  if (positions && positions.length) S.positions = positions;
+  if (intervals && intervals.length) S.intervals = intervals;
   index();
 }
 
@@ -289,12 +299,13 @@ function index() {
     if (l.lap_number > S.maxLap) S.maxLap = l.lap_number;
     if (l.lap_duration) S.bestLap = Math.min(S.bestLap, l.lap_duration);
     const t = Date.parse(l.date_start || 0);
-    if (t > S.newest) S.newest = t;
+    if (isFinite(t) && t > S.newest) S.newest = t;
     [1, 2, 3].forEach(i => {
       const v = l["duration_sector_" + i];
       if (v) S.bestSector[i - 1] = Math.min(S.bestSector[i - 1], v);
     });
   }
+  if (!isFinite(S.bestLap)) S.bestLap = Infinity;
 }
 
 function lapsOf(drv) {
@@ -334,8 +345,8 @@ function rows() {
     const iRec = intMap[d.driver_number];
     const cum = timed.reduce((a, l) => a + l.lap_duration, 0);
     return {
-      drv: d, laps: laps.length, last, best, stint: st, cum,
-      pos: pRec ? pRec.position : null,
+      drv: d, laps: laps.length, last, best: isFinite(best) ? best : null, stint: st, cum,
+      pos: pRec && pRec.position != null ? pRec.position : null,
       gap: iRec ? iRec.gap_to_leader : null,
       interval: iRec ? iRec.interval : null,
       tc: "#" + (d.team_colour || "888888")
@@ -357,7 +368,7 @@ function rows() {
 }
 
 function ageText() {
-  if (!S.newest) return "no data";
+  if (!S.newest) return "no timing records";
   const s = Math.max(0, Math.round((Date.now() - S.newest) / 1000));
   if (s < 90) return "newest record " + s + "s ago";
   const m = Math.round(s / 60);
@@ -376,8 +387,8 @@ function render() {
 
   tower.innerHTML = list.map(r => {
     const last = r.last ? r.last.lap_duration : null;
-    const isFL = last != null && Math.abs(last - S.bestLap) < 0.0005;
-    const isBest = r.best != null && Math.abs(r.best - S.bestLap) < 0.0005;
+    const isFL = last != null && isFinite(S.bestLap) && Math.abs(last - S.bestLap) < 0.0005;
+    const isBest = r.best != null && isFinite(S.bestLap) && Math.abs(r.best - S.bestLap) < 0.0005;
     const pips = [1, 2, 3].map(i => {
       const v = r.last ? r.last["duration_sector_" + i] : null;
       if (!v) return "<s></s>";
@@ -388,7 +399,9 @@ function render() {
       return '<s class="pb" style="opacity:.35"></s>';
     }).join("");
     const st = r.stint;
-    const age = st ? Math.max(0, (S.maxLap || 1) - st.lap_start + (st.tyre_age_at_start || 0)) : null;
+    const age = st && st.lap_start != null
+      ? Math.max(0, (S.maxLap || 1) - st.lap_start + (st.tyre_age_at_start || 0))
+      : null;
 
     return `<div class="row" style="--tc:${r.tc}">
       <span class="pos">${r.pos == null ? "–" : r.pos}</span>
@@ -407,36 +420,28 @@ function render() {
   setPhase(S.meta);
 }
 
-function status(msg, bad) {
-  const el = $("#meta");
-  el.textContent = msg;
-  el.style.color = bad ? "#ff6b63" : "";
-}
-
 async function boot() {
   try {
-    status("Looking for the latest session…");
     await loadSessions();
     await loadAll();
     S.loadedOnce = true;
     render();
   } catch (e) {
-    status("Could not load OpenF1: " + e.message, true);
+    $("#meta").textContent = "Could not load OpenF1: " + e.message;
+    $("#meta").style.color = "#ff6b63";
   }
 }
 
 async function tick() {
   if (S.busy) return;
-  if ($("#auto").checked === false) return;
+  if (!$("#auto").checked) return;
+  if (!S.loadedOnce) return;
   S.busy = true;
   try {
-    if (!S.loadedOnce) { S.busy = false; return boot(); }
-    const before = S.maxLap;
     await pollSmall();
     render();
-    if (S.maxLap !== before) setPhase(S.meta);
   } catch (e) {
-    $("#age").textContent = "poll failed: " + e.message.slice(0, 60);
+    $("#age").textContent = "poll failed: " + String(e.message).slice(0, 60);
   } finally {
     S.busy = false;
   }
@@ -444,12 +449,8 @@ async function tick() {
 
 $("#refresh").addEventListener("click", async () => {
   $("#refresh").classList.add("on");
-  if (S.loadedOnce) { await tick(); } else { await boot(); }
+  if (S.loadedOnce) await tick(); else await boot();
   setTimeout(() => $("#refresh").classList.remove("on"), 400);
-});
-
-$("#auto").addEventListener("change", () => {
-  $("#auto").checked;
 });
 
 const tok = $("#token");
@@ -457,6 +458,7 @@ if (tok) {
   tok.value = token();
   tok.addEventListener("change", () => {
     try { localStorage.setItem(TOKEN_KEY, tok.value.trim()); } catch {}
+    S.loadedOnce = false;
     boot();
   });
 }
